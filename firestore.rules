@@ -3,6 +3,16 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
+    function acceptedInvite(sender, recipient) {
+      let id = sender + '_' + recipient;
+      let path = /databases/$(database)/documents/castInvites/$(id);
+      return exists(path) && get(path).data.status == 'accepted' &&
+        get(path).data.senderUid == sender && get(path).data.recipientUid == recipient;
+    }
+    function isFriend(userId) {
+      return signedIn() && (acceptedInvite(request.auth.uid, userId) ||
+        acceptedInvite(userId, request.auth.uid));
+    }
 
     match /users/{userId} {
       allow read: if signedIn();
@@ -13,7 +23,8 @@ service cloud.firestore {
       }
 
       match /dreamPhotos/{photoId} {
-        allow read: if signedIn();
+        allow read: if signedIn() && (request.auth.uid == userId ||
+          (isFriend(userId) && resource.data.availableForDreams == true));
         allow write: if signedIn() && request.auth.uid == userId;
       }
     }
@@ -25,14 +36,34 @@ service cloud.firestore {
     }
 
     match /castInvites/{inviteId} {
-      allow create: if signedIn()
-        && request.resource.data.senderUid == request.auth.uid
-        && request.resource.data.recipientUid is string;
-      allow read: if signedIn()
-        && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
-      allow update: if signedIn() && resource.data.recipientUid == request.auth.uid;
-      allow delete: if signedIn()
-        && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
+      function validNewInvite() {
+        return request.resource.data.senderUid == request.auth.uid &&
+          request.resource.data.recipientUid is string &&
+          request.resource.data.recipientUid != request.auth.uid &&
+          inviteId == request.auth.uid + '_' + request.resource.data.recipientUid &&
+          request.resource.data.status == 'pending';
+      }
+      function sameParties() {
+        return request.resource.data.senderUid == resource.data.senderUid &&
+          request.resource.data.recipientUid == resource.data.recipientUid;
+      }
+      allow create: if signedIn() && validNewInvite();
+      allow read: if signedIn() &&
+        (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
+      // The sender may check whether their deterministic invitation already exists.
+      allow get: if signedIn() && !exists(/databases/$(database)/documents/castInvites/$(inviteId)) &&
+        inviteId.matches(request.auth.uid + '_.*');
+      allow update: if signedIn() && sameParties() && (
+        (resource.data.recipientUid == request.auth.uid &&
+         request.resource.data.diff(resource.data).affectedKeys()
+           .hasOnly(['status', 'likenessPermission', 'respondedAt', 'permissionUpdatedAt']) &&
+         ((resource.data.status == 'pending' && request.resource.data.status in ['accepted', 'declined']) ||
+           (resource.data.status == 'accepted' && request.resource.data.status == 'accepted'))) ||
+        (resource.data.senderUid == request.auth.uid && resource.data.status == 'declined' &&
+          validNewInvite())
+      );
+      allow delete: if signedIn() &&
+        (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
     }
 
     match /dreams/{dreamId} {
@@ -44,13 +75,19 @@ service cloud.firestore {
         && request.resource.data.description.size() > 0
         && request.resource.data.description.size() <= 10000
         && request.resource.data.castIds is list
-        && request.resource.data.castIds.size() <= 30;
+        && request.resource.data.castIds.size() <= 30
+        && request.resource.data.get('referencePhotoIds', {}) is map
+        && request.resource.data.get('referencePhotoIds', {}).size() <= 30
+        && request.resource.data.keys().hasOnly([
+          'ownerUid', 'description', 'type', 'style', 'castIds', 'photoIds',
+          'referencePhotoIds', 'status', 'createdAt'
+        ]);
       allow read: if signedIn() && (
         resource.data.ownerUid == request.auth.uid ||
         (resource.data.status == 'completed' && (
-          resource.data.get('visibility', 'private') == 'public' ||
-          (resource.data.get('visibility', 'private') == 'friends' &&
-           request.auth.uid in resource.data.get('sharedWith', []))
+          resource.data.visibility == 'public' ||
+          (resource.data.visibility == 'friends' &&
+           request.auth.uid in resource.data.sharedWith)
         ))
       );
       allow update: if signedIn() && resource.data.ownerUid == request.auth.uid
@@ -70,3 +107,4 @@ service cloud.firestore {
     match /{document=**} { allow read, write: if false; }
   }
 }
+

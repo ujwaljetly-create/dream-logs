@@ -17,12 +17,15 @@ service firebase.storage {
       allow read: if request.auth != null;
       allow write: if request.auth != null && request.auth.uid == userId;
     }
+    // Reference photos are owner-only in Storage. Approved friends access
+    // them via the authenticated getCharacterPhoto callable, which checks
+    // both invitation directions and the photo's current consent.
     match /users/{userId}/dreamPhotos/{fileName} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null && request.auth.uid == userId;
+      allow read, write: if request.auth != null && request.auth.uid == userId;
     }
     match /users/{userId}/personas/{personaId}/{fileName} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
   }
 }
+

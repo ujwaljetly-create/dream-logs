@@ -4,6 +4,8 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../core/services/profile_service.dart';
+import '../../models/character_photo.dart';
+import '../../widgets/character_photo_image.dart';
 import '../dreams/dream_library_screen.dart';
 
 import '../../core/theme/app_theme.dart';
@@ -19,12 +21,57 @@ class CreateDreamScreen extends StatefulWidget {
 class _CreateDreamScreenState extends State<CreateDreamScreen> {
   bool movie = false;
   String style = 'Cinematic';
-  final selected = <String>{};
+  late final selected = <String>{uid};
+  // Absence means use all current defaults; a list means an explicit override.
+  final referencePhotoIds = <String, List<String>>{};
+  final _friendProfiles = <String, Future<CastUser?>>{};
   final description = TextEditingController();
   bool saving = false;
-  final photoIds = <String>{};
   final profileService = ProfileService();
   final castService = DreamCastService();
+  late final _sent = castService.watchSentInvites();
+  late final _incoming = castService.watchIncomingInvites();
+  late final _personas = castService.watchPersonas();
+  bool addingPhoto = false;
+
+  Future<void> _addPhoto() async {
+    final option = await showModalBottomSheet<String>(context: context, builder: (ctx) =>
+      SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(title: const Text('Take photo'), leading: const Icon(Icons.camera_alt),
+          onTap: () => Navigator.pop(ctx, 'camera')),
+        ListTile(title: const Text('Choose from phone gallery'), leading: const Icon(Icons.photo_library),
+          onTap: () => Navigator.pop(ctx, 'gallery')),
+        ListTile(title: const Text('Use profile picture'), leading: const Icon(Icons.account_circle),
+          onTap: () => Navigator.pop(ctx, 'profile')),
+      ])));
+    if (option == null || !mounted) return;
+    setState(() => addingPhoto = true);
+    try {
+      final id = option == 'profile'
+          ? await profileService.useProfilePictureForDreams()
+          : await profileService.addDreamReferencePhoto(source: option == 'camera' ? ImageSource.camera : ImageSource.gallery);
+      if (id != null && mounted) {
+        setState(() {
+          selected.add(uid);
+          referencePhotoIds[uid] = [id];
+        });
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Photo error: $e')));
+    } finally {
+      if (mounted) setState(() => addingPhoto = false);
+    }
+  }
+
+  void _chooseReference(String userId, List<String>? ids) {
+    setState(() {
+      if (ids == null) {
+        referencePhotoIds.remove(userId);
+      } else {
+        referencePhotoIds[userId] = ids;
+      }
+    });
+  }
 
   @override
   void dispose() { description.dispose(); super.dispose(); }
@@ -43,7 +90,12 @@ class _CreateDreamScreenState extends State<CreateDreamScreen> {
     try {
       final job = await FirebaseFirestore.instance.collection('dreams').add({
         'ownerUid': uid, 'description': prompt, 'type': movie ? 'movie' : 'story',
-        'style': style, 'castIds': selected.toList(), 'photoIds': photoIds.toList(), 'status': 'queued',
+        'style': style, 'castIds': selected.toList(),
+        'referencePhotoIds': {
+          for (final entry in referencePhotoIds.entries)
+            if (selected.contains(entry.key)) entry.key: entry.value,
+        },
+        'status': 'queued',
         'createdAt': FieldValue.serverTimestamp(),
       });
       if (mounted) {
@@ -68,15 +120,15 @@ class _CreateDreamScreenState extends State<CreateDreamScreen> {
       const SizedBox(height: 22),
       const Text('Who was in your dream?', style: TextStyle(fontWeight: FontWeight.bold, fontFamily: 'Arial')),
       const SizedBox(height: 6),
-      const Text('Only friends who accepted your invite are shown. Their approved Dream Persona photos are used at generation time.',
+      const Text('Select the people in your dream. Default character photos are used automatically; you can change them below.',
         style: TextStyle(color: DreamColors.muted, fontSize: 12)),
       const SizedBox(height: 12),
       StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: castService.watchSentInvites(),
+        stream: _sent,
         builder: (context, sent) => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: castService.watchIncomingInvites(),
+          stream: _incoming,
           builder: (context, incoming) => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: castService.watchPersonas(),
+            stream: _personas,
             builder: (context, personas) {
               if (sent.hasError || incoming.hasError || personas.hasError) {
                 return const Text('Could not load Dream Cast.');
@@ -91,10 +143,11 @@ class _CreateDreamScreenState extends State<CreateDreamScreen> {
                 final other = (d['senderUid'] == uid ? d['recipientUid'] : d['senderUid']) as String?;
                 if (other != null && other != uid) friendIds.add(other);
               }
-              return Wrap(spacing: 12, runSpacing: 12, children: [
+              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Wrap(spacing: 12, runSpacing: 12, children: [
                 _CastChoice(label: 'Me', photoUrl: null, selected: selected.contains(uid), onTap: () => _toggle(uid)),
                 ...friendIds.map((id) => FutureBuilder<CastUser?>(
-                  future: castService.getUserByUid(id),
+                  future: _friendProfiles.putIfAbsent(id, () => castService.getUserByUid(id)),
                   builder: (context, snapshot) {
                     final user = snapshot.data;
                     return _CastChoice(
@@ -116,6 +169,19 @@ class _CreateDreamScreenState extends State<CreateDreamScreen> {
                     onTap: () => _toggle(id),
                   );
                 }),
+                ]),
+                for (final id in friendIds.where(selected.contains))
+                  FutureBuilder<CastUser?>(
+                    key: ValueKey('reference:$id'),
+                    future: _friendProfiles.putIfAbsent(id, () => castService.getUserByUid(id)),
+                    builder: (context, user) => _ReferencePicker(
+                      key: ValueKey('friend:$id'),
+                      service: profileService, friendUid: id,
+                      title: '${user.data?.displayName ?? 'Friend'} · reference photos',
+                      overrideIds: referencePhotoIds[id],
+                      onChanged: (ids) => _chooseReference(id, ids),
+                    ),
+                  ),
               ]);
             },
           ),
@@ -124,44 +190,18 @@ class _CreateDreamScreenState extends State<CreateDreamScreen> {
       const SizedBox(height: 24),
       Row(children: [
         const Expanded(child: Text('My reference photos', style: TextStyle(fontWeight: FontWeight.bold))),
-        TextButton.icon(onPressed: () async {
-          final option = await showModalBottomSheet<String>(context: context, builder: (ctx) =>
-            SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
-              ListTile(title: const Text('Take photo'), leading: const Icon(Icons.camera_alt),
-                onTap: () => Navigator.pop(ctx, 'camera')),
-              ListTile(title: const Text('Choose from phone gallery'), leading: const Icon(Icons.photo_library),
-                onTap: () => Navigator.pop(ctx, 'gallery')),
-              ListTile(title: const Text('Use profile picture'), leading: const Icon(Icons.account_circle),
-                onTap: () => Navigator.pop(ctx, 'profile')),
-            ])));
-          if (option == null) return;
-          try {
-            if (option == 'profile') { await profileService.useProfilePictureForDreams(); }
-            else { await profileService.addDreamReferencePhoto(source: option == 'camera' ? ImageSource.camera : ImageSource.gallery); }
-          } catch (e) {
-            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Photo error: $e')));
-          }
-        }, icon: const Icon(Icons.add_a_photo), label: const Text('Add')),
+        TextButton.icon(onPressed: addingPhoto || saving ? null : _addPhoto,
+          icon: const Icon(Icons.add_a_photo), label: const Text('Add photo')),
       ]),
-      const Text('Select the photos to use in this dream. Only photos enabled in your album appear.',
-        style: TextStyle(color: DreamColors.muted, fontSize: 12)),
-      StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: profileService.watchDreamPhotos(),
-        builder: (context, snap) {
-          if (!snap.hasData) return const LinearProgressIndicator();
-          final photos = snap.data!.docs.where((d) => d.data()['availableForDreams'] == true).toList();
-          if (photos.isEmpty) return const Padding(padding: EdgeInsets.all(12), child: Text('No approved photos. Add one above.'));
-          return SizedBox(height: 105, child: ListView(scrollDirection: Axis.horizontal, children: photos.map((doc) {
-            final checked = photoIds.contains(doc.id);
-            return GestureDetector(onTap: () => setState(() => checked ? photoIds.remove(doc.id) : photoIds.add(doc.id)),
-              child: Padding(padding: const EdgeInsets.all(6), child: Stack(children: [
-                Image.network(doc.data()['url'] as String, width: 86, height: 86, fit: BoxFit.cover),
-                Positioned(right: 0, top: 0, child: Icon(checked ? Icons.check_circle : Icons.circle_outlined,
-                  color: checked ? Colors.greenAccent : Colors.white)),
-              ])));
-          }).toList()));
-        },
-      ),
+      if (selected.contains(uid))
+        _ReferencePicker(
+          key: const ValueKey('self'),
+          service: profileService,
+          overrideIds: referencePhotoIds[uid],
+          onChanged: (ids) => _chooseReference(uid, ids),
+        )
+      else
+        const Text('Select Me above to use your character photos.', style: TextStyle(color: DreamColors.muted)),
       const SizedBox(height: 24),
       const Text('Create as', style: TextStyle(fontWeight: FontWeight.bold, fontFamily: 'Arial')),
       const SizedBox(height: 10),
@@ -179,12 +219,127 @@ class _CreateDreamScreenState extends State<CreateDreamScreen> {
       const SizedBox(height: 30),
       FilledButton.icon(
         style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 18), backgroundColor: DreamColors.violet),
-        onPressed: saving ? null : _submit,
+        onPressed: saving || addingPhoto ? null : _submit,
         icon: const Icon(Icons.auto_awesome), label: const Text('Recreate My Dream')),
     ],
   )));
 
-  void _toggle(String id) => setState(() => selected.contains(id) ? selected.remove(id) : selected.add(id));
+  void _toggle(String id) => setState(() {
+    if (selected.remove(id)) {
+      referencePhotoIds.remove(id);
+    } else {
+      selected.add(id);
+    }
+  });
+}
+
+class _ReferencePicker extends StatefulWidget {
+  const _ReferencePicker({super.key, required this.service, this.friendUid,
+    this.title, required this.overrideIds, required this.onChanged});
+  final ProfileService service;
+  final String? friendUid;
+  final String? title;
+  final List<String>? overrideIds;
+  final ValueChanged<List<String>?> onChanged;
+
+  @override
+  State<_ReferencePicker> createState() => _ReferencePickerState();
+}
+
+class _ReferencePickerState extends State<_ReferencePicker> {
+  late final _photos = widget.service.watchCharacterPhotos(friendUid: widget.friendUid);
+
+  Future<void> _toggleDefault(CharacterPhoto photo) async {
+    try {
+      await widget.service.setDreamPhotoDefault(photo.id, !photo.isDefault);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not update default: $e')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<List<CharacterPhoto>>(
+    stream: _photos,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return const Padding(padding: EdgeInsets.all(12), child: Text('Character photos unavailable.'));
+      }
+      if (!snapshot.hasData) return const LinearProgressIndicator();
+      final photos = snapshot.data!;
+      final used = CharacterPhoto.resolve(photos, widget.overrideIds);
+      final isOverride = widget.overrideIds != null;
+      final unavailable = isOverride && used.length != widget.overrideIds!.length;
+      return Container(
+        margin: const EdgeInsets.only(top: 12),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: DreamColors.surface, borderRadius: BorderRadius.circular(18)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (widget.title != null) Text(widget.title!, style: const TextStyle(fontWeight: FontWeight.bold)),
+          Row(children: [
+            Expanded(child: Text(
+              unavailable ? 'Selected photo is no longer available. Choose another.' :
+              used.isEmpty ? 'No reference selected' :
+              isOverride ? 'Custom photo for this dream' : '${used.length} default photo(s)',
+              style: const TextStyle(color: DreamColors.muted, fontSize: 12))),
+            if (isOverride)
+              TextButton(onPressed: () => widget.onChanged(null), child: const Text('Use defaults')),
+          ]),
+          if (photos.isEmpty)
+            Text(widget.friendUid == null
+              ? 'Add a photo here or in Profile → My Character.'
+              : 'This friend has not made any photos available.',
+              style: const TextStyle(color: DreamColors.muted, fontSize: 12))
+          else ...[
+            const Text('Tap a photo to use it instead of the defaults.',
+              style: TextStyle(color: DreamColors.muted, fontSize: 12)),
+            if (widget.friendUid == null)
+              const Text('Tap the star to set or remove a permanent default.',
+                style: TextStyle(color: DreamColors.muted, fontSize: 12)),
+            const SizedBox(height: 8),
+            SizedBox(height: widget.friendUid == null ? 126 : 104, child: ListView(scrollDirection: Axis.horizontal,
+              children: photos.map((photo) {
+                final active = used.contains(photo.id);
+                return Padding(
+                  key: ValueKey(photo.id),
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Semantics(
+                    button: true, selected: active,
+                    label: photo.isDefault ? 'Default character photo' : 'Character photo',
+                    child: InkWell(
+                      onTap: () => widget.onChanged([photo.id]),
+                      borderRadius: BorderRadius.circular(14),
+                      child: Column(children: [
+                        Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: active ? DreamColors.violet : Colors.transparent, width: 2),
+                            borderRadius: BorderRadius.circular(14)),
+                          child: Stack(children: [
+                            CharacterPhotoImage(key: ValueKey(photo.id), path: photo.storagePath, size: 70,
+                              friendUid: widget.friendUid, photoId: photo.id),
+                            if (active) const Positioned(right: 1, top: 1,
+                              child: Icon(Icons.check_circle, color: Colors.greenAccent, size: 20)),
+                          ])),
+                        if (widget.friendUid == null)
+                          IconButton(
+                            tooltip: photo.isDefault ? 'Remove default' : 'Set as default',
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(photo.isDefault ? Icons.star : Icons.star_border,
+                              color: photo.isDefault ? DreamColors.pink : DreamColors.muted),
+                            onPressed: () => _toggleDefault(photo),
+                          )
+                        else if (photo.isDefault)
+                          const Text('Default', style: TextStyle(fontSize: 11)),
+                      ]),
+                    ),
+                  ),
+                );
+              }).toList())),
+          ],
+        ]),
+      );
+    },
+  );
 }
 
 class _CastChoice extends StatelessWidget {
@@ -266,3 +421,4 @@ class _DreamJobScreen extends StatelessWidget {
     ),
   );
 }
+

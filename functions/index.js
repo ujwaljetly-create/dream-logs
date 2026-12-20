@@ -1,5 +1,6 @@
 "use strict";
 const {onDocumentCreated} = require("firebase-functions/v2/firestore");
+const {onCall, HttpsError} = require("firebase-functions/v2/https");
 const {defineSecret} = require("firebase-functions/params");
 const {logger} = require("firebase-functions");
 const admin = require("firebase-admin");
@@ -8,32 +9,39 @@ const db = admin.firestore();
 const bucket = admin.storage().bucket();
 const apiKey = defineSecret("OPENAI_API_KEY");
 
-async function referencesFor(owner, castIds, photoIds) {
-  const result = [];
-  const ids = [...new Set([owner, ...castIds.filter(x => typeof x === "string" && !x.startsWith("persona:"))])].slice(0, 3);
-  for (const uid of ids) {
-    if (uid !== owner) {
-      const sent = await db.collection("castInvites").where("senderUid", "==", owner).get();
-      const received = await db.collection("castInvites").where("recipientUid", "==", owner).get();
-      const allowed = [...sent.docs, ...received.docs].some(d => {
-        const v = d.data();
-        return v.status === "accepted" && (v.senderUid === uid || v.recipientUid === uid);
-      });
-      if (!allowed) continue;
-    }
-    const photos = uid === owner && photoIds.length
-      ? await db.collection("users").doc(uid).collection("dreamPhotos").where("availableForDreams", "==", true).get()
-      : await db.collection("users").doc(uid).collection("dreamPhotos").where("availableForDreams", "==", true).limit(1).get();
-    if (photos.empty) continue;
-    const chosen = uid === owner && photoIds.length ? photos.docs.find(d => photoIds.includes(d.id)) : photos.docs[0];
-    if (!chosen) continue;
-    const path = chosen.data().storagePath;
-    if (typeof path !== "string" || !path.startsWith("users/" + uid + "/dreamPhotos/")) continue;
-    const [bytes] = await bucket.file(path).download();
-    if (bytes.length <= 10 * 1024 * 1024) result.push(bytes);
+const {referencesFor, ReferenceError, validId, photoPath, areFriends, imageType, MAX_BYTES} = require("./character-references");
+
+exports.getCharacterPhoto = onCall({
+  region: "us-central1", memory: "512MiB", timeoutSeconds: 60,
+}, async request => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
+  const {userId, photoId} = request.data || {};
+  if (!validId(userId) || !validId(photoId)) {
+    throw new HttpsError("invalid-argument", "Invalid photo.");
   }
-  return result;
-}
+  const viewer = request.auth.uid;
+  if (viewer !== userId && !await areFriends(db, viewer, userId)) {
+    throw new HttpsError("permission-denied", "This photo is not available.");
+  }
+  const photo = await db.collection("users").doc(userId).collection("dreamPhotos").doc(photoId).get();
+  if (!photo.exists || (viewer !== userId && photo.data().availableForDreams !== true)) {
+    throw new HttpsError("permission-denied", "This photo is not available.");
+  }
+  try {
+    const file = bucket.file(photoPath(userId, photo));
+    const [metadata] = await file.getMetadata();
+    if (!Number.isFinite(Number(metadata.size)) || Number(metadata.size) > MAX_BYTES) {
+      throw new Error("Photo too large");
+    }
+    const [bytes] = await file.download();
+    if (!bytes.length || bytes.length > MAX_BYTES) throw new Error("Invalid photo");
+    imageType(bytes);
+    return {image: bytes.toString("base64")};
+  } catch (error) {
+    logger.warn("Character photo unavailable", {message: error.message});
+    throw new HttpsError("not-found", "This photo could not be loaded.");
+  }
+});
 
 exports.generateDreamStory = onDocumentCreated({
   document: "dreams/{dreamId}",
@@ -61,16 +69,19 @@ exports.generateDreamStory = onDocumentCreated({
     const style = String(data.style || "Cinematic").slice(0, 40);
     const cast = Array.isArray(data.castIds) ? data.castIds : [];
     const photoIds = Array.isArray(data.photoIds) ? data.photoIds.filter(x => typeof x === 'string').slice(0, 10) : [];
-    const references = await referencesFor(owner, cast, photoIds);
+    const {references, characters} = await referencesFor(db, bucket, owner, cast, photoIds, data.referencePhotoIds);
     const prompt = [
       "Create a single visually striking, high-quality " + style + " cinematic dream image.",
       "The dream narrative is: " + description,
       "Treat the narrative as a scene specification. Depict the central action literally even if surreal.",
       "Prioritize all named people, their actions, and their relationships to the setting.",
-      references.length ? "The supplied photos are identity references. Show these distinct people in the dream scene, preserve their facial features, do not merge faces, and do not omit them." : "Show the human characters described in the dream prominently.",
+      characters.length ? "Selected dream cast: " + characters.map((name, i) => (i + 1) + ". " + name).join("; ") : "",
+      references.length ? "The supplied photos are identity references. Multiple photos with the same character number depict the SAME person. Preserve each character's identity and do not merge faces or omit them: " +
+        references.map((r, i) => "Reference " + (i + 1) + " = character " + r.characterNumber + " (" + r.name + ")").join("; ") :
+        "Show the human characters described in the dream prominently.",
       "Strong composition, believable lighting, coherent anatomy, vivid atmosphere, rich visual detail.",
       "No writing, no logos, no watermarks. Output one finished image, not a collage.",
-    ].join("\\n");
+    ].join("\n");
     let response;
     if (references.length) {
       const form = new FormData();
@@ -78,7 +89,9 @@ exports.generateDreamStory = onDocumentCreated({
       form.append("prompt", prompt);
       form.append("size", "1024x1024");
       for (let i = 0; i < references.length; i++) {
-        form.append("image[]", new Blob([references[i]], {type: "image/jpeg"}), "person_" + i + ".jpg");
+        const r = references[i];
+        const extension = r.type === "image/jpeg" ? "jpg" : r.type.split("/")[1];
+        form.append("image[]", new Blob([r.bytes], {type: r.type}), "character_" + r.characterNumber + "_" + i + "." + extension);
       }
       response = await fetch("https://api.openai.com/v1/images/edits", {
         method: "POST", headers: {Authorization: "Bearer " + apiKey.value()}, body: form,
@@ -100,7 +113,8 @@ exports.generateDreamStory = onDocumentCreated({
       completedAt: admin.firestore.FieldValue.serverTimestamp()});
   } catch (err) {
     logger.error("Dream generation failed", {dreamId: event.params.dreamId, message: err.message});
-    await ref.update({status: "failed", error: "Image generation failed. Check backend logs.",
+    await ref.update({status: "failed", error: err instanceof ReferenceError ? err.message : "Image generation failed. Check backend logs.",
       completedAt: admin.firestore.FieldValue.serverTimestamp()});
   }
 });
+

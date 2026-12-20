@@ -52,6 +52,8 @@ class DreamLibraryScreen extends StatelessWidget {
         'ownerUid': uid, 'description': prompt, 'type': 'story',
         'style': style, 'castIds': List<String>.from(data['castIds'] ?? const []),
         'photoIds': List<String>.from(data['photoIds'] ?? const []),
+        if (data.containsKey('referencePhotoIds'))
+          'referencePhotoIds': Map<String, dynamic>.from(data['referencePhotoIds'] as Map),
         'status': 'queued', 'createdAt': FieldValue.serverTimestamp(),
       });
       if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
@@ -211,3 +213,4 @@ class DreamLibraryScreen extends StatelessWidget {
     ),
   );
 }
+
