@@ -8,6 +8,9 @@ admin.initializeApp();
 const db = admin.firestore();
 const bucket = admin.storage().bucket();
 const apiKey = defineSecret("OPENAI_API_KEY");
+// A single supported model for both text-only generations and reference-photo edits.
+const IMAGE_MODEL = "gpt-image-2.6-flare";
+const IMAGE_QUALITY = "medium";
 
 const {referencesFor, ReferenceError, validId, photoPath, areFriends, imageType, MAX_BYTES} = require("./character-references");
 
@@ -94,7 +97,9 @@ exports.generateDreamStory = onDocumentCreated({
     let response;
     if (references.length) {
       const form = new FormData();
-      form.append("model", "gpt-image-1");
+      form.append("model", IMAGE_MODEL);
+      form.append("quality", IMAGE_QUALITY);
+      form.append("output_format", "png");
       form.append("prompt", prompt);
       form.append("size", "1024x1024");
       for (let i = 0; i < references.length; i++) {
@@ -109,7 +114,7 @@ exports.generateDreamStory = onDocumentCreated({
       response = await fetch("https://api.openai.com/v1/images/generations", {
         method: "POST",
         headers: {Authorization: "Bearer " + apiKey.value(), "Content-Type": "application/json"},
-        body: JSON.stringify({model: "gpt-image-1", size: "1024x1024", prompt}),
+        body: JSON.stringify({model: IMAGE_MODEL, quality: IMAGE_QUALITY, output_format: "png", size: "1024x1024", prompt}),
       });
     }
     providerStatus = response.status;
@@ -142,6 +147,8 @@ exports.generateDreamStory = onDocumentCreated({
       dreamId: event.params.dreamId,
       stage,
       referenceCount,
+      imageModel: IMAGE_MODEL,
+      imageQuality: IMAGE_QUALITY,
       errorName: err?.name || "Error",
       errorCode: err?.code ?? null,
       errorMessage: String(err?.message || "Unknown error").slice(0, 400),
