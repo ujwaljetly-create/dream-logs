@@ -63,6 +63,13 @@ exports.generateDreamStory = onDocumentCreated({
   });
   if (!claimed) return;
 
+  let stage = "loading_character_references";
+  let referenceCount = 0;
+  let providerStatus;
+  let providerCode;
+  let providerType;
+  let providerParam;
+  let providerRequestId;
   try {
     const owner = data.ownerUid;
     const description = String(data.description || "").slice(0, 1500);
@@ -70,6 +77,8 @@ exports.generateDreamStory = onDocumentCreated({
     const cast = Array.isArray(data.castIds) ? data.castIds : [];
     const photoIds = Array.isArray(data.photoIds) ? data.photoIds.filter(x => typeof x === 'string').slice(0, 10) : [];
     const {references, characters} = await referencesFor(db, bucket, owner, cast, photoIds, data.referencePhotoIds);
+    referenceCount = references.length;
+    stage = "requesting_openai_image";
     const prompt = [
       "Create a single visually striking, high-quality " + style + " cinematic dream image.",
       "The dream narrative is: " + description,
@@ -103,17 +112,60 @@ exports.generateDreamStory = onDocumentCreated({
         body: JSON.stringify({model: "gpt-image-1", size: "1024x1024", prompt}),
       });
     }
-    if (!response.ok) throw new Error("OpenAI HTTP " + response.status + ": " + (await response.text()).slice(0, 200));
+    providerStatus = response.status;
+    providerRequestId = response.headers.get("x-request-id") || undefined;
+    if (!response.ok) {
+      // Keep the provider's diagnostic identifiers, not its raw response body.
+      // Error bodies may contain private inputs or API key fragments.
+      const body = await response.json().catch(() => ({}));
+      const details = body?.error || {};
+      const safeIdentifier = value => typeof value === "string" && /^[a-zA-Z0-9_.\[\]-]{1,100}$/.test(value)
+        ? value : undefined;
+      providerCode = safeIdentifier(details.code);
+      providerType = safeIdentifier(details.type);
+      providerParam = safeIdentifier(details.param);
+      throw new Error("OpenAI HTTP " + response.status + (providerCode ? " (" + providerCode + ")" : ""));
+    }
+    stage = "reading_openai_response";
     const json = await response.json();
     const encoded = json.data && json.data[0] && json.data[0].b64_json;
     if (!encoded) throw new Error("No image returned");
     const path = "dreams/" + owner + "/" + event.params.dreamId + "/scene_1.png";
+    stage = "saving_generated_image";
     await bucket.file(path).save(Buffer.from(encoded, "base64"), {contentType: "image/png", resumable: false});
+    stage = "updating_dream_record";
     await ref.update({status: "completed", scenes: [{storagePath: path, caption: description.slice(0, 200)}],
       completedAt: admin.firestore.FieldValue.serverTimestamp()});
   } catch (err) {
-    logger.error("Dream generation failed", {dreamId: event.params.dreamId, message: err.message});
-    await ref.update({status: "failed", error: err instanceof ReferenceError ? err.message : "Image generation failed. Check backend logs.",
+    // Firebase Logger reserves "message"; use distinct fields for diagnostics.
+    logger.error("Dream generation failed", {
+      dreamId: event.params.dreamId,
+      stage,
+      referenceCount,
+      errorName: err?.name || "Error",
+      errorCode: err?.code ?? null,
+      errorMessage: String(err?.message || "Unknown error").slice(0, 400),
+      providerStatus: providerStatus ?? null,
+      providerCode: providerCode ?? null,
+      providerType: providerType ?? null,
+      providerParam: providerParam ?? null,
+      providerRequestId: providerRequestId ?? null,
+    });
+    let userError = "Image generation failed. Please try again.";
+    if (err instanceof ReferenceError) {
+      userError = err.message;
+    } else if (stage === "loading_character_references") {
+      userError = "Could not retrieve the selected character photos. Check your photo selection and try again.";
+    } else if (providerStatus === 401 || providerStatus === 403) {
+      userError = "Image generation service authentication or access failed. Contact support.";
+    } else if (providerStatus === 429) {
+      userError = "Image generation service quota or rate limit reached. Please try again later.";
+    } else if (providerStatus === 400) {
+      userError = "The image generation service rejected this request. Review the dream description and reference photos.";
+    } else if (stage === "saving_generated_image" || stage === "updating_dream_record") {
+      userError = "The generated image could not be saved. Please contact support.";
+    }
+    await ref.update({status: "failed", error: userError,
       completedAt: admin.firestore.FieldValue.serverTimestamp()});
   }
 });
