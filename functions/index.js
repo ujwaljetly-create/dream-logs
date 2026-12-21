@@ -11,6 +11,7 @@ const apiKey = defineSecret("OPENAI_API_KEY");
 // A single supported model for both text-only generations and reference-photo edits.
 const IMAGE_MODEL = "gpt-image-2.6-flare";
 const IMAGE_QUALITY = "medium";
+const {reserveMovie} = require("./movie-policy");
 
 const {referencesFor, ReferenceError, validId, photoPath, areFriends, imageType, MAX_BYTES} = require("./character-references");
 
@@ -56,15 +57,25 @@ exports.generateDreamStory = onDocumentCreated({
 }, async event => {
   if (!event.data) return;
   const ref = event.data.ref;
-  const data = event.data.data();
-  if (data.status !== "queued" || data.type !== "story") return;
+  const eventData = event.data.data();
+  if (eventData.status !== "queued" || !["story", "movie"].includes(eventData.type)) return;
   const claimed = await db.runTransaction(async tx => {
     const fresh = await tx.get(ref);
-    if (!fresh.exists || fresh.data().status !== "queued") return false;
-    tx.update(ref, {status: "processing", startedAt: admin.firestore.FieldValue.serverTimestamp()});
-    return true;
+    if (!fresh.exists || fresh.data().status !== "queued") return null;
+    const data = fresh.data();
+    const movie = data.type === "movie";
+    if (movie && !await reserveMovie(tx, db, data.ownerUid)) {
+      tx.update(ref, {status: "failed", error: "The daily video testing limit has been reached. Please try tomorrow (UTC).",
+        completedAt: admin.firestore.FieldValue.serverTimestamp()});
+      return null;
+    }
+    tx.update(ref, {status: "processing", startedAt: admin.firestore.FieldValue.serverTimestamp(),
+      ...(movie ? {movieReservedAt: admin.firestore.FieldValue.serverTimestamp()} : {})});
+    return data;
   });
   if (!claimed) return;
+  const data = claimed;
+  const movie = data.type === "movie";
 
   let stage = "loading_character_references";
   let referenceCount = 0;
@@ -92,6 +103,7 @@ exports.generateDreamStory = onDocumentCreated({
         references.map((r, i) => "Reference " + (i + 1) + " = character " + r.characterNumber + " (" + r.name + ")").join("; ") :
         "Show the human characters described in the dream prominently.",
       "Strong composition, believable lighting, coherent anatomy, vivid atmosphere, rich visual detail.",
+      movie ? "Compose a clear opening frame for a five-second film. Keep the main cast visible, with room for movement." : "",
       "No writing, no logos, no watermarks. Output one finished image, not a collage.",
     ].join("\n");
     let response;
@@ -139,8 +151,13 @@ exports.generateDreamStory = onDocumentCreated({
     stage = "saving_generated_image";
     await bucket.file(path).save(Buffer.from(encoded, "base64"), {contentType: "image/png", resumable: false});
     stage = "updating_dream_record";
-    await ref.update({status: "completed", scenes: [{storagePath: path, caption: description.slice(0, 200)}],
-      completedAt: admin.firestore.FieldValue.serverTimestamp()});
+    await db.runTransaction(async tx => {
+      const fresh = await tx.get(ref);
+      if (!fresh.exists || fresh.data().status !== "processing") return;
+      tx.update(ref, {status: movie ? "video_ready" : "completed",
+        scenes: [{storagePath: path, caption: description.slice(0, 200)}],
+        ...(movie ? {} : {completedAt: admin.firestore.FieldValue.serverTimestamp()})});
+    });
   } catch (err) {
     // Firebase Logger reserves "message"; use distinct fields for diagnostics.
     logger.error("Dream generation failed", {
@@ -172,8 +189,13 @@ exports.generateDreamStory = onDocumentCreated({
     } else if (stage === "saving_generated_image" || stage === "updating_dream_record") {
       userError = "The generated image could not be saved. Please contact support.";
     }
-    await ref.update({status: "failed", error: userError,
-      completedAt: admin.firestore.FieldValue.serverTimestamp()});
+    await db.runTransaction(async tx => {
+      const fresh = await tx.get(ref);
+      if (fresh.exists && fresh.data().status === "processing") {
+        tx.update(ref, {status: "failed", error: userError,
+          completedAt: admin.firestore.FieldValue.serverTimestamp()});
+      }
+    });
   }
 });
 
@@ -181,3 +203,6 @@ exports.generateDreamStory = onDocumentCreated({
 
 // Social messaging and dream sharing callable functions.
 Object.assign(exports, require("./chat"));
+
+// Durable Runway rendering worker. Its key is separate from image generation.
+Object.assign(exports, require("./dream-video"));

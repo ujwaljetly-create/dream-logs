@@ -155,6 +155,9 @@ service cloud.firestore {
         && (request.resource.data.readAt == null || request.resource.data.deliveredAt != null);
     }
 
+    // Only the Cloud Functions backend can reserve metered video attempts.
+    match /movieUsage/{id} { allow read, write: if false; }
+
     // Push tokens are inaccessible to all clients, managed by authenticated callables.
     match /chatDevices/{id} { allow read, write: if false; }
 

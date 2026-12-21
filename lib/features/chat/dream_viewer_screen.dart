@@ -6,6 +6,7 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../dreams/widgets/dream_video_player.dart';
 
 Timestamp? publicationOf(Map<String, dynamic> data) {
   final value = data['publishedAt'] ?? data['createdAt'];
@@ -103,9 +104,13 @@ class _DreamPageState extends State<_DreamPage> {
       }
       final scenes = (data['scenes'] as List? ?? const []).whereType<Map>().toList();
       final title = (data['title'] as String? ?? '').trim();
+      final movie = data['type'] == 'movie';
+      final path = data['videoStoragePath'] as String?;
       return ListView(padding: const EdgeInsets.all(18), children: [
         if (title.isNotEmpty) Text(title, style: Theme.of(context).textTheme.headlineSmall),
-        for (final scene in scenes)
+        if (movie && path != null) DreamVideoPlayer(key: ValueKey(path), path: path, onViewed: () => _markViewed(data)),
+        if (movie && path == null) const Text('This dream movie is unavailable.'),
+        if (!movie) for (final scene in scenes)
           if (scene['storagePath'] is String) Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: FutureBuilder<Uint8List?>(

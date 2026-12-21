@@ -8,6 +8,7 @@ import '../../widgets/dream_gradient.dart';
 import '../../core/services/chat_service.dart';
 import '../chat/chat_screen.dart';
 import '../chat/friend_dreams_strip.dart';
+import '../chat/dream_viewer_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -106,7 +107,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 final doc = docs[i];
                 final data = doc.data();
                 final author = data['ownerUid'] as String;
-                return _FeedCard(key: ValueKey(doc.id), data: data,
+                return _FeedCard(key: ValueKey(doc.id), dreamId: doc.id, data: data,
                   author: _profiles.putIfAbsent(author, () => _db.collection('users').doc(author).get()));
               },
             );
@@ -118,7 +119,8 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _FeedCard extends StatelessWidget {
-  const _FeedCard({super.key, required this.data, required this.author});
+  const _FeedCard({super.key, required this.dreamId, required this.data, required this.author});
+  final String dreamId;
   final Map<String, dynamic> data;
   final Future<DocumentSnapshot<Map<String, dynamic>>> author;
 
@@ -154,6 +156,10 @@ class _FeedCard extends StatelessWidget {
           for (final item in scenes)
             if (item is Map && item['storagePath'] is String)
               _FeedImage(key: ValueKey(item['storagePath']), path: item['storagePath'] as String),
+          if (data['type'] == 'movie' && data['videoStoragePath'] is String)
+            FilledButton.icon(onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
+              DreamViewerScreen(dreamIds: [dreamId], title: 'Dream Movie'))),
+              icon: const Icon(Icons.play_circle_outline), label: const Text('Play dream movie')),
           const SizedBox(height: 10),
           Text(narrative),
         ],

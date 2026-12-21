@@ -7,6 +7,7 @@ import '../../core/services/profile_service.dart';
 import '../../models/character_photo.dart';
 import '../../widgets/character_photo_image.dart';
 import '../dreams/dream_library_screen.dart';
+import '../dreams/widgets/dream_video_player.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/services/dream_cast_service.dart';
@@ -77,17 +78,25 @@ class _CreateDreamScreenState extends State<CreateDreamScreen> {
   void dispose() { description.dispose(); super.dispose(); }
 
   Future<void> _submit() async {
-    if (movie) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Dream Movie is coming soon. Please choose Dream Story.')));
-      return;
-    }
     final prompt = description.text.trim();
     if (prompt.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Describe your dream first.')));
       return;
     }
+    if (saving) return;
     setState(() => saving = true);
     try {
+      if (movie) {
+        final accepted = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+          title: const Text('Create a Dream Movie?'),
+          content: const Text('Dream Logs will create an image with your selected cast, then use Runway to animate it into a 5-second movie. Your selected references are used for the image, and the generated image is sent to Runway. Video testing is limited to 2 attempts per day per account.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Generate movie')),
+          ],
+        ));
+        if (accepted != true || !mounted) return;
+      }
       final job = await FirebaseFirestore.instance.collection('dreams').add({
         'ownerUid': uid, 'description': prompt, 'type': movie ? 'movie' : 'story',
         'style': style, 'castIds': selected.toList(),
@@ -211,6 +220,9 @@ class _CreateDreamScreenState extends State<CreateDreamScreen> {
           ButtonSegment(value: true, icon: Icon(Icons.movie_creation_outlined), label: Text('Dream Movie')),
         ],
         selected: {movie}, onSelectionChanged: (s) => setState(() => movie = s.first)),
+      if (movie) const Padding(padding: EdgeInsets.only(top: 10), child: Text(
+        '5-second animated dream · uses your selected cast photos · 2 test attempts per day',
+        style: TextStyle(color: DreamColors.muted, fontSize: 12))),
       const SizedBox(height: 24),
       const Text('Visual style', style: TextStyle(fontWeight: FontWeight.bold, fontFamily: 'Arial')),
       const SizedBox(height: 10),
@@ -377,6 +389,8 @@ class _DreamJobScreen extends StatelessWidget {
         final data = snapshot.data!.data();
         if (data == null) return const Center(child: Text('Dream not found'));
         final status = data['status'] as String? ?? 'queued';
+        final isMovie = data['type'] == 'movie';
+        final videoPath = data['videoStoragePath'] as String?;
         if (status == 'failed') {
           return Center(child: Padding(
             padding: const EdgeInsets.all(24),
@@ -387,20 +401,29 @@ class _DreamJobScreen extends StatelessWidget {
           return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
             const CircularProgressIndicator(),
             const SizedBox(height: 20),
-            Text(status == 'processing' ? 'Creating your dream image...' : 'Waiting for cloud generation...'),
+            Text(switch (status) {
+              'processing' => isMovie ? 'Creating your movie opening scene…' : 'Creating your dream image…',
+              'video_ready' || 'video_submitting' => 'Preparing your movie for Runway…',
+              'video_rendering' => 'Animating your dream with Runway…',
+              _ => 'Waiting for cloud generation…',
+            }, textAlign: TextAlign.center),
             const SizedBox(height: 10),
-            const Text('Your dream is being generated securely in the cloud.', style: TextStyle(color: DreamColors.muted)),
+            const Padding(padding: EdgeInsets.symmetric(horizontal: 20), child: Text(
+              'You can leave this screen. Your dream will be saved in My Dreams.',
+              textAlign: TextAlign.center, style: TextStyle(color: DreamColors.muted))),
           ]));
         }
         final scenes = (data['scenes'] as List<dynamic>? ?? const []);
         return ListView(padding: const EdgeInsets.all(20), children: [
-          const Text('Dream Story', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          Text(isMovie ? 'Dream Movie' : 'Dream Story', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
           const SizedBox(height: 10),
           FilledButton.icon(onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DreamLibraryScreen(initialDreamId: jobId))), icon: const Icon(Icons.tune), label: const Text('Save, share, edit or regenerate')),
           const SizedBox(height: 8),
           OutlinedButton.icon(onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DreamLibraryScreen())), icon: const Icon(Icons.collections_bookmark), label: const Text('My Dreams')),
           const SizedBox(height: 16),
-          ...scenes.map((scene) {
+          if (isMovie && videoPath != null) DreamVideoPlayer(key: ValueKey(videoPath), path: videoPath),
+          if (isMovie) Text(data['description'] as String? ?? ''),
+          if (!isMovie) ...scenes.map((scene) {
             final item = Map<String, dynamic>.from(scene as Map);
             final path = item['storagePath'] as String?;
             if (path == null) return const SizedBox.shrink();
@@ -421,4 +444,5 @@ class _DreamJobScreen extends StatelessWidget {
     ),
   );
 }
+
 
