@@ -20,9 +20,10 @@ class DreamLogsApp extends StatelessWidget {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Scaffold(body: Center(child: CircularProgressIndicator()));
           }
-          return snapshot.hasData ? const DreamShell() : const WelcomeScreen();
+          return snapshot.hasData ? DreamShell(key: ValueKey(snapshot.data!.uid)) : const WelcomeScreen();
         },
       ),
     );
   }
 }
+

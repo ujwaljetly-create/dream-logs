@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart' as firebase;
+import 'package:firebase_messaging/firebase_messaging.dart';
 
 import '../../models/app_user.dart';
 
@@ -79,5 +80,12 @@ class FirebaseAuthService implements AuthService {
   }
 
   @override
-  Future<void> signOut() => _auth.signOut();
+  Future<void> signOut() async {
+    // Invalidate this device's push registration before leaving the account.
+    try {
+      await FirebaseMessaging.instance.deleteToken().timeout(const Duration(seconds: 5));
+    } catch (_) {}
+    await _auth.signOut();
+  }
 }
+

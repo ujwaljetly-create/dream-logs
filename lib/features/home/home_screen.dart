@@ -5,6 +5,9 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 import '../../widgets/dream_gradient.dart';
+import '../../core/services/chat_service.dart';
+import '../chat/chat_screen.dart';
+import '../chat/friend_dreams_strip.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -25,6 +28,7 @@ class _HomeScreenState extends State<HomeScreen> {
       .where('sharedWith', arrayContains: _uid)
       .orderBy('createdAt', descending: true).limit(100).snapshots();
   final _profiles = <String, Future<DocumentSnapshot<Map<String, dynamic>>>>{};
+  late final _unread = ChatService().watchUnread();
   String _search = '';
   bool _sharedOnly = false;
 
@@ -35,7 +39,21 @@ class _HomeScreenState extends State<HomeScreen> {
       Padding(padding: const EdgeInsets.fromLTRB(20, 18, 20, 12), child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Dream Logs', style: Theme.of(context).textTheme.headlineMedium),
+          Row(children: [
+            Expanded(child: Text('Dream Logs', style: Theme.of(context).textTheme.headlineMedium)),
+            StreamBuilder<ChatSnapshot>(
+              stream: _unread,
+              builder: (context, snapshot) {
+                final count = snapshot.data?.docs.length ?? 0;
+                return IconButton(
+                  tooltip: 'Chat inbox',
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ChatInboxScreen())),
+                  icon: Badge(isLabelVisible: count > 0, label: Text(count > 99 ? '99+' : '$count'),
+                    child: const Icon(Icons.chat_bubble_outline, size: 28)),
+                );
+              },
+            ),
+          ]),
           const SizedBox(height: 12),
           TextField(
             decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search dreams or themes'),
@@ -50,6 +68,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ]),
         ],
       )),
+      const FriendDreamsStrip(),
       Expanded(child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         stream: _publicDreams,
         builder: (context, public) => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
@@ -163,3 +182,4 @@ class _FeedImageState extends State<_FeedImage> {
           ? const Text('Image unavailable') : const CircularProgressIndicator())),
   );
 }
+

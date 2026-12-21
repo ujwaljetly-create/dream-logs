@@ -3,6 +3,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
+import '../../core/services/chat_service.dart';
+import '../../core/services/dream_cast_service.dart';
+import '../chat/chat_screen.dart';
 
 class DreamLibraryScreen extends StatelessWidget {
   const DreamLibraryScreen({super.key, this.initialDreamId});
@@ -88,20 +91,22 @@ class DreamLibraryScreen extends StatelessWidget {
 
   Future<void> _sharing(BuildContext context, DocumentReference<Map<String, dynamic>> ref,
       Map<String, dynamic> data) async {
-    final friends = <String, String>{};
-    final db = FirebaseFirestore.instance;
-    final sent = await db.collection('castInvites').where('senderUid', isEqualTo: uid).get();
-    final incoming = await db.collection('castInvites').where('recipientUid', isEqualTo: uid).get();
-    for (final invite in [...sent.docs, ...incoming.docs]) {
-      final d = invite.data();
-      if (d['status'] != 'accepted') continue;
-      final mine = d['senderUid'] == uid;
-      final other = (mine ? d['recipientUid'] : d['senderUid']) as String?;
-      final name = (mine ? d['recipientDisplayName'] : d['senderDisplayName']) as String?;
-      if (other != null) friends[other] = (name?.trim().isNotEmpty ?? false) ? name! : other;
+    if (data['status'] != 'completed') {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Wait for dream generation to finish before sharing.')));
+      return;
     }
+    final service = ChatService();
+    List<CastUser> friends;
+    try {
+      friends = await service.loadFriends();
+    } catch (error) {
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(chatError(error))));
+      return;
+    }
+    if (!context.mounted) return;
     var visibility = data['visibility'] as String? ?? 'private';
-    final shared = <String>{...List<String>.from(data['sharedWith'] ?? const [])};
+    final allowed = friends.map((f) => f.uid).toSet();
+    final shared = List<String>.from(data['sharedWith'] ?? const []).where(allowed.contains).toSet();
     final save = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(
       builder: (ctx, update) => AlertDialog(
         title: const Text('Share dream'),
@@ -114,23 +119,32 @@ class DreamLibraryScreen extends StatelessWidget {
               groupValue: visibility, onChanged: (v) => update(() => visibility = v!)),
           if (visibility == 'friends') ...[
             const Text('Choose who can see this dream:'),
-            ...friends.entries.map((e) => CheckboxListTile(
-              title: Text(e.value), value: shared.contains(e.key),
-              onChanged: (v) => update(() => v == true ? shared.add(e.key) : shared.remove(e.key)),
+            ...friends.map((friend) => CheckboxListTile(
+              secondary: FriendAvatar(friend: friend, radius: 18),
+              title: Text(friend.displayName),
+              subtitle: friend.username.isEmpty ? null : Text('@${friend.username}'),
+              value: shared.contains(friend.uid),
+              onChanged: (v) => update(() => v == true ? shared.add(friend.uid) : shared.remove(friend.uid)),
             )),
             if (friends.isEmpty) const Text('No accepted friends yet.'),
           ],
         ])),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+          FilledButton(onPressed: visibility == 'friends' && shared.isEmpty ? null : () => Navigator.pop(ctx, true),
+            child: Text(visibility == 'friends' ? 'Share to inbox' : visibility == 'public' ? 'Publish' : 'Save')),
         ],
       ),
     ));
-    if (save == true) await ref.update({
-      'visibility': visibility,
-      'sharedWith': visibility == 'friends' ? shared.toList() : <String>[],
-    });
+    if (save != true) return;
+    try {
+      final sent = await service.shareDream(ref.id, visibility, visibility == 'friends' ? shared.toList() : []);
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+        visibility == 'friends' ? (sent == 0 ? 'Sharing settings updated.' : 'Dream sent to $sent friend(s).') :
+        visibility == 'public' ? 'Dream published to your public dreams.' : 'Dream is now private.')));
+    } catch (error) {
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(chatError(error))));
+    }
   }
 
   Future<void> _delete(BuildContext context, DocumentReference<Map<String, dynamic>> ref,
@@ -213,4 +227,5 @@ class DreamLibraryScreen extends StatelessWidget {
     ),
   );
 }
+
 

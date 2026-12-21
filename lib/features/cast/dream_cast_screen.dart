@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import '../chat/chat_screen.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../core/services/dream_cast_service.dart';
@@ -327,7 +328,8 @@ class _Friends extends StatelessWidget {
               username: user.data?.username ?? (d['${side}Username'] as String? ?? ''),
               photoUrl: user.data?.photoUrl ?? d['${side}PhotoUrl'] as String?,
               label: 'Friend · available in Dream Cast',
-              actions: const [],
+              actions: [TextButton.icon(onPressed: () => openFriendChat(context, entry.key),
+                icon: const Icon(Icons.chat_bubble_outline), label: const Text('Message'))],
             ),
           );
         }).toList());
@@ -335,3 +337,4 @@ class _Friends extends StatelessWidget {
     ),
   );
 }
+

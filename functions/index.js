@@ -177,3 +177,7 @@ exports.generateDreamStory = onDocumentCreated({
   }
 });
 
+
+
+// Social messaging and dream sharing callable functions.
+Object.assign(exports, require("./chat"));

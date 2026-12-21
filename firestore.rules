@@ -18,6 +18,16 @@ service cloud.firestore {
       allow read: if signedIn();
       allow create, update, delete: if signedIn() && request.auth.uid == userId;
 
+      // A public dream's viewed state belongs only to the viewer.
+      match /viewedDreams/{dreamId} {
+        allow read: if signedIn() && request.auth.uid == userId;
+        allow create, update: if signedIn() && request.auth.uid == userId
+          && request.resource.data.keys().hasOnly(['publicationAt', 'viewedAt'])
+          && request.resource.data.publicationAt is timestamp
+          && request.resource.data.viewedAt == request.time;
+        allow delete: if signedIn() && request.auth.uid == userId;
+      }
+
       match /personas/{personaId} {
         allow read, write: if signedIn() && request.auth.uid == userId;
       }
@@ -92,7 +102,7 @@ service cloud.firestore {
       );
       allow update: if signedIn() && resource.data.ownerUid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['title', 'description', 'visibility', 'sharedWith'])
+          .hasOnly(['title', 'description'])
         && request.resource.data.get('title', '') is string
         && request.resource.data.get('title', '').size() <= 100
         && request.resource.data.description is string
@@ -104,7 +114,52 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
     }
 
+    match /conversations/{conversationId} {
+      allow read: if signedIn() && request.auth.uid in resource.data.participants;
+      // The callable backend creates conversations and updates inbox previews.
+      allow write: if false;
+
+      match /typing/{userId} {
+        function members() {
+          return get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
+        }
+        function participant() { return signedIn() && request.auth.uid in members(); }
+        function peer() {
+          let ids = members();
+          return ids[0] == request.auth.uid ? ids[1] : ids[0];
+        }
+        allow read: if participant();
+        allow create, update: if participant() && request.auth.uid == userId
+          && isFriend(peer())
+          && request.resource.data.keys().hasOnly(['typing', 'updatedAt'])
+          && request.resource.data.typing is bool
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if participant() && request.auth.uid == userId;
+      }
+    }
+
+    match /chatMessages/{messageId} {
+      allow read: if signedIn() && (
+        request.auth.uid in resource.data.participants ||
+        request.auth.uid == resource.data.recipientUid
+      );
+      // Messages and sender identities are server-written. Only the recipient
+      // can acknowledge delivery or reading, and receipts cannot be reset.
+      allow create, delete: if false;
+      allow update: if signedIn() && request.auth.uid == resource.data.recipientUid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deliveredAt', 'readAt'])
+        && (request.resource.data.deliveredAt == resource.data.deliveredAt ||
+            (resource.data.deliveredAt == null && request.resource.data.deliveredAt == request.time))
+        && (request.resource.data.readAt == resource.data.readAt ||
+            (resource.data.readAt == null && request.resource.data.readAt == request.time))
+        && (request.resource.data.readAt == null || request.resource.data.deliveredAt != null);
+    }
+
+    // Push tokens are inaccessible to all clients, managed by authenticated callables.
+    match /chatDevices/{id} { allow read, write: if false; }
+
     match /{document=**} { allow read, write: if false; }
   }
 }
+
 
