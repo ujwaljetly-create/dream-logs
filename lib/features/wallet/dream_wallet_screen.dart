@@ -106,15 +106,25 @@ class _DreamWalletScreenState extends State<DreamWalletScreen> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Dream Token Wallet')),
     body: FutureBuilder<void>(future: _ready, builder: (context, ready) {
-      if (ready.hasError) return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Text('Could not connect to your wallet.'),
-        TextButton(onPressed: () => setState(() => _ready = _service.ensureWallet()), child: const Text('Retry')),
-      ]));
       if (ready.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
+      if (ready.hasError) return Center(child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.account_balance_wallet_outlined, size: 42, color: DreamColors.muted),
+          const SizedBox(height: 12),
+          const Text('Could not connect to your wallet.', textAlign: TextAlign.center),
+          const SizedBox(height: 10),
+          SelectableText(DreamWalletService.walletErrorMessage(ready.error),
+            textAlign: TextAlign.center, style: const TextStyle(color: DreamColors.muted)),
+          const SizedBox(height: 12),
+          FilledButton(onPressed: () => setState(() => _ready = _service.ensureWallet()), child: const Text('Retry')),
+        ]),
+      ));
       return ListView(padding: const EdgeInsets.all(20), children: [
         StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(stream: _wallet,
           builder: (context, snapshot) {
-            if (snapshot.hasError) return const Text('Wallet balance unavailable.');
+            if (snapshot.hasError) return SelectableText(
+              DreamWalletService.walletErrorMessage(snapshot.error, stage: 'Firestore wallet'));
             final data = snapshot.data?.data();
             return data == null ? const LinearProgressIndicator() : _balance(data);
           }),
@@ -130,7 +140,8 @@ class _DreamWalletScreenState extends State<DreamWalletScreen> {
         const SizedBox(height: 6),
         StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(stream: _history,
           builder: (context, snapshot) {
-            if (snapshot.hasError) return const Text('Transaction history unavailable.');
+            if (snapshot.hasError) return SelectableText(
+              DreamWalletService.walletErrorMessage(snapshot.error, stage: 'Transaction history'));
             if (!snapshot.hasData) return const LinearProgressIndicator();
             final docs = snapshot.data!.docs;
             if (docs.isEmpty) return const Text('No transactions yet.');

@@ -13,8 +13,21 @@ function auth(request) {
   return request.auth.uid;
 }
 exports.ensureDreamWallet = onCall(options, async request => {
-  const balances = await ensureWallet(db, auth(request), stamp);
-  return {...balances, prices: PRICES, welcomeTokens: WELCOME_TOKENS};
+  const uid = auth(request);
+  try {
+    const balances = await ensureWallet(db, uid, stamp);
+    return {...balances, prices: PRICES, welcomeTokens: WELCOME_TOKENS};
+  } catch (error) {
+    // Expose only a bounded diagnostic identifier; never return provider
+    // messages, account identifiers, Firestore paths, or stack traces.
+    const code = String(error?.code ?? "unknown").toUpperCase();
+    const safeCode = /^[A-Z0-9_-]{1,40}$/.test(code) ? code : "UNKNOWN";
+    const transient = ["4","10","14","DEADLINE_EXCEEDED","ABORTED","UNAVAILABLE",
+      "DEADLINE-EXCEEDED"].includes(safeCode);
+    logger.error("Dream wallet initialization failed", {dbCode: safeCode, errorName: error?.name || "Error"});
+    throw new HttpsError(transient ? "unavailable" : "internal",
+      "Wallet initialization failed on the server. Please try again.", {diagnosticCode: "WALLET_DB_" + safeCode});
+  }
 });
 exports.requestDreamGeneration = onCall(options, async request => {
   const uid = auth(request);

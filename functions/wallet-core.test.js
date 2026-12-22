@@ -188,7 +188,7 @@ test("a stale provider read cannot overwrite a newer reservation", async () => {
 function loadWalletFunctions(h) {
   const firestore = () => h.db;
   firestore.FieldValue = {serverTimestamp:h.stamp};
-  class HttpsError extends Error { constructor(code,message){super(message);this.code=code;} }
+  class HttpsError extends Error { constructor(code,message,details){super(message);this.code=code;this.details=details;} }
   const mods = {
     "firebase-functions/v2/https": {onCall:(_,fn)=>fn,HttpsError},
     "firebase-functions/v2/scheduler": {onSchedule:(_,fn)=>fn},
@@ -219,4 +219,15 @@ test("wallet callable requires authentication", async () => {
   await assert.rejects(functions.ensureDreamWallet({}),{code:"unauthenticated"});
   await assert.rejects(functions.requestDreamGeneration({data:h.input("nonce-nouser1")}),{code:"unauthenticated"});
   assert.equal(h.records.size,0);
+});
+
+test("wallet initialization reports sanitized database diagnostics without leaking raw server errors", async () => {
+  const h=harness();
+  const functions=loadWalletFunctions(h);
+  h.db.runTransaction=async()=>{throw Object.assign(new Error("private server path or key"),{code:7});};
+  await assert.rejects(functions.ensureDreamWallet({auth:{uid:"alice"}}), error =>
+    error.code==="internal" && error.details.diagnosticCode==="WALLET_DB_7" && !error.message.includes("private"));
+  h.db.runTransaction=async()=>{throw Object.assign(new Error("private request"),{code:14});};
+  await assert.rejects(functions.ensureDreamWallet({auth:{uid:"alice"}}), error =>
+    error.code==="unavailable" && error.details.diagnosticCode==="WALLET_DB_14");
 });

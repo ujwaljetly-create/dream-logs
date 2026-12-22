@@ -62,3 +62,25 @@ The grant creates the wallet first if needed, then adds 200 beta tokens. Re-runn
 6. Run local mocked backend tests: `cd functions`, `node --test`.
 
 All real subscription checkout, paid token top-ups, receipt verification, renewal/refund/chargeback handling, administrator UI, real notification alerts, and production scaling remain separate milestones. Do not sell Dream Tokens until verified payment ingestion and production controls are implemented.
+
+## Wallet connection troubleshooting
+
+If opening the wallet fails, retry and record the displayed stage/code and optional WALLET_DB identifier. Existing wallets are read from authenticated Firestore directly; new wallets call ensureDreamWallet once per account. Check the deployed functions and logs from the project root:
+
+```sh
+firebase functions:list --project dream-logs
+firebase functions:log --only ensureDreamWallet --project dream-logs
+```
+
+- Firestore wallet / permission-denied: ensure the current Firestore rules are deployed and you are signed into the correct project.
+- Wallet initialization / not-found: check that ensureDreamWallet is deployed in us-central1.
+- WALLET_DB_7: check the function runtime service account's Firestore IAM access. Do not relax wallet write rules.
+- WALLET_DB_14 or unavailable: retry after checking network/service availability.
+
+If necessary redeploy the wallet function and rules:
+
+```sh
+firebase deploy --only "firestore:rules,functions:ensureDreamWallet" --project dream-logs
+```
+
+Inspect the Firebase CLI deployment result; do not assume success if function creation failed. The wallet does not need a Runway key or an OpenAI call for initialization. All balance writes remain server-only.
