@@ -5,6 +5,8 @@ const {logger} = require("firebase-functions");
 const admin = require("firebase-admin");
 const {createRunwayClient, MODEL, DURATION, RATIO, MAX_FRAME_BYTES} = require("./runway-client");
 const {validId} = require("./character-references");
+const {settleReservation, refreshProviderCapacity, RUNWAY_CREDITS_PER_MOVIE, RUNWAY_BUFFER,
+  RUNWAY_LOW_BALANCE} = require("./wallet-core");
 
 const runwayKey = defineSecret("RUNWAYML_API_SECRET");
 const db = admin.firestore();
@@ -24,7 +26,10 @@ async function change(ref, expected, patch, lease) {
     const current = await tx.get(ref);
     if (!current.exists || current.data().status !== expected ||
         (lease != null && current.data().videoLease !== lease)) return false;
-    tx.update(ref, patch);
+    const d = current.data();
+    const settlement = ["completed", "failed"].includes(patch.status) ?
+      await settleReservation(tx, db, ref.id, d.ownerUid, patch.status, timestamp, d.tokenCost != null) : {};
+    tx.update(ref, {...patch, ...settlement});
     return true;
   });
 }
@@ -42,7 +47,14 @@ function friendlyError(error) {
   }
 }
 
-async function processDream(doc, client) {
+async function processDream(doc, client, budget) {
+  // The balance was checked this run. Reserve a conservative in-memory portion
+  // before any concurrent submissions, never after the paid POST.
+  let maySubmit = false;
+  if (doc.data().status === "video_ready" && budget.remaining >= RUNWAY_CREDITS_PER_MOVIE) {
+    budget.remaining -= RUNWAY_CREDITS_PER_MOVIE;
+    maySubmit = true;
+  }
   const ref = doc.ref;
   const now = Date.now();
   const lease = now + LEASE;
@@ -51,29 +63,38 @@ async function processDream(doc, client) {
     if (!fresh.exists) return null;
     const d = fresh.data();
     if (d.type !== "movie" || !validId(d.ownerUid)) return null;
+    async function fail(message) {
+      const settlement = await settleReservation(tx, db, ref.id, d.ownerUid, "failed", timestamp, d.tokenCost != null);
+      tx.update(ref, {...failed(message), ...settlement});
+    }
     if (d.status === "processing") {
       if (timeOf(d.startedAt) && now - timeOf(d.startedAt) > 20 * 60_000) {
-        tx.update(ref, failed("The dream image took too long. Please try again."));
+        await fail("The dream image took too long. Please try again.");
       }
       return null;
     }
     // A crash in the creation request may have incurred a charge. Never automatically
     // submit again if we cannot tell whether Runway accepted that request.
     if (d.status === "video_submitting") {
-      if (Number(d.videoLease || 0) < now) tx.update(ref, failed("The video submission could not be confirmed. Please try again later."));
+      if (Number(d.videoLease || 0) < now) await fail("The video submission could not be confirmed. Please try again later.");
       return null;
     }
     if (!["video_ready", "video_rendering"].includes(d.status) || Number(d.videoLease || 0) > now) return null;
     if (!d.movieReservedAt) {
-      tx.update(ref, failed("Video request was not authorized. Please recreate your dream."));
+      await fail("Video request was not authorized. Please recreate your dream.");
       return null;
     }
     if (d.status === "video_rendering" && timeOf(d.videoSubmittedAt) &&
         now - timeOf(d.videoSubmittedAt) > TASK_DEADLINE) {
-      tx.update(ref, failed("Video generation timed out. Please try again later."));
+      await fail("Video generation timed out. Please try again later.");
       return null;
     }
-    tx.update(ref, {status: d.status === "video_ready" ? "video_submitting" : "video_rendering", videoLease: lease});
+    if (d.status === "video_ready" && !maySubmit) {
+      if (d.videoWaitingReason !== "capacity") tx.update(ref, {videoWaitingReason: "capacity"});
+      return null;
+    }
+    tx.update(ref, {status: d.status === "video_ready" ? "video_submitting" : "video_rendering",
+      videoLease: lease, videoWaitingReason: clearLease()});
     return d;
   });
   if (!claim) return;
@@ -133,14 +154,20 @@ exports.processDreamVideos = onSchedule({
   schedule: "every 1 minutes", region: "us-central1", timeoutSeconds: 300,
   memory: "1GiB", maxInstances: 1, concurrency: 1, secrets: [runwayKey],
 }, async () => {
+  const client = createRunwayClient(runwayKey.value());
+  let balance = null;
+  try { balance = await refreshProviderCapacity(db, client); }
+  catch (_) { logger.warn("Could not refresh Runway capacity"); }
+  if (balance === null) logger.warn("Runway balance check unavailable; new submissions paused");
+  else if (balance < RUNWAY_LOW_BALANCE) logger.warn("Runway credits low", {creditBalance: balance});
+  const budget = {remaining: Math.max(0, (balance ?? 0) - RUNWAY_BUFFER)};
   const pending = await db.collection("dreams").where("type", "==", "movie")
     .where("status", "in", ["processing", "video_ready", "video_submitting", "video_rendering"])
     .limit(30).get();
-  const client = createRunwayClient(runwayKey.value());
   // Limit simultaneous media downloads to keep memory and provider calls bounded.
   for (let i = 0; i < pending.docs.length; i += 3) {
     const batch = pending.docs.slice(i, i+3);
-    const results = await Promise.allSettled(batch.map(doc => processDream(doc, client)));
+    const results = await Promise.allSettled(batch.map(doc => processDream(doc, client, budget)));
     results.forEach((result, j) => {
       if (result.status === "rejected") logger.warn("Video worker state update failed", {dreamId: batch[j].id});
     });

@@ -7,6 +7,7 @@ import '../../core/services/chat_service.dart';
 import '../../core/services/dream_cast_service.dart';
 import '../chat/chat_screen.dart';
 import '../chat/dream_viewer_screen.dart';
+import '../../core/services/dream_wallet_service.dart';
 
 class DreamLibraryScreen extends StatelessWidget {
   const DreamLibraryScreen({super.key, this.initialDreamId});
@@ -42,7 +43,9 @@ class DreamLibraryScreen extends StatelessWidget {
         title: Text(movie ? 'Regenerate dream movie' : 'Regenerate dream'),
         content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
           TextField(controller: controller, minLines: 3, maxLines: 7, decoration: const InputDecoration(labelText: 'Revise dream details')),
-          if (movie) const Text('This creates a new 5-second movie and uses another video test attempt.'),
+          Text(movie
+            ? 'Reserve ${DreamWalletService.movieTokens} tokens. The opening scene will be sent to Runway for a new 5-second movie.'
+            : 'Reserve ${DreamWalletService.storyTokens} tokens for a new image. Tokens return if generation fails.'),
           const SizedBox(height: 12),
           DropdownButton<String>(value: style, isExpanded: true,
             items: ['Cinematic', 'Fantasy', 'Realistic', 'Animated'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
@@ -57,18 +60,18 @@ class DreamLibraryScreen extends StatelessWidget {
     controller.dispose();
     if (submit != true || prompt.isEmpty) return;
     try {
-      await FirebaseFirestore.instance.collection('dreams').add({
-        'ownerUid': uid, 'description': prompt, 'type': movie ? 'movie' : 'story',
+      await DreamWalletService().generate({
+        'description': prompt, 'type': movie ? 'movie' : 'story',
         'style': style, 'castIds': List<String>.from(data['castIds'] ?? const []),
         'photoIds': List<String>.from(data['photoIds'] ?? const []),
         if (data.containsKey('referencePhotoIds'))
           'referencePhotoIds': Map<String, dynamic>.from(data['referencePhotoIds'] as Map),
-        'status': 'queued', 'createdAt': FieldValue.serverTimestamp(),
+        if (movie) 'videoConsent': true,
       });
       if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('New version queued. It will appear in My Dreams.')));
     } catch (e) {
-      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not regenerate: $e')));
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(DreamWalletService.errorMessage(e))));
     }
   }
 
@@ -200,7 +203,8 @@ class DreamLibraryScreen extends StatelessWidget {
             final ready = d['status'] == 'completed';
             final status = switch (d['status']) {
               'processing' => movie ? 'Creating opening scene' : 'Creating image',
-              'video_ready' || 'video_submitting' => 'Preparing movie',
+              'video_ready' => d['videoWaitingReason'] == 'capacity' ? 'Waiting for video capacity' : 'Preparing movie',
+              'video_submitting' => 'Preparing movie',
               'video_rendering' => 'Rendering video',
               _ => d['status'] ?? 'queued',
             };
@@ -212,6 +216,8 @@ class DreamLibraryScreen extends StatelessWidget {
                 const SizedBox(height: 6),
                 Text('${movie ? 'Movie · ' : ''}$status · ${d['visibility'] ?? 'private'}'),
                 if (d['status'] == 'failed') Text(d['error'] as String? ?? 'Generation failed.'),
+                if (d['tokenCost'] is num)
+                  Text('${d['tokenCost']} tokens · ${d['tokenStatus'] ?? 'pending'}', style: const TextStyle(fontSize: 12)),
                 if (movie && ready && d['videoStoragePath'] is String)
                   FilledButton.icon(onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) =>
                     DreamViewerScreen(dreamIds: [doc.id], title: 'Dream Movie'))),
@@ -235,7 +241,7 @@ class DreamLibraryScreen extends StatelessWidget {
                       icon: const Icon(Icons.edit_outlined), label: const Text('Edit')),
                   TextButton.icon(onPressed: ready ? () => _sharing(context, doc.reference, d) : null,
                       icon: const Icon(Icons.share_outlined), label: const Text('Share')),
-                  TextButton.icon(onPressed: () => _delete(context, doc.reference, d),
+                  TextButton.icon(onPressed: ready || d['status'] == 'failed' ? () => _delete(context, doc.reference, d) : null,
                       icon: const Icon(Icons.delete_outline), label: const Text('Delete')),
                 ]),
               ],

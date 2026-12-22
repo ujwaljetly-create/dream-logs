@@ -6,6 +6,7 @@ import '../../core/services/profile_service.dart';
 import '../../models/character_photo.dart';
 import '../../widgets/character_photo_image.dart';
 import '../dreams/dream_library_screen.dart';
+import '../wallet/dream_wallet_screen.dart';
 import '../../core/theme/app_theme.dart';
 import '../../widgets/dream_gradient.dart';
 
@@ -108,6 +109,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           FilledButton.icon(onPressed: () => Navigator.of(context).push(MaterialPageRoute(
             builder: (_) => const DreamLibraryScreen())),
             icon: const Icon(Icons.auto_stories_outlined), label: const Text('My Dream Library')),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => const DreamWalletScreen())),
+            icon: const Icon(Icons.stars_rounded), label: const Text('Dream Token Wallet')),
           const SizedBox(height: 28),
           Row(children: [
             Expanded(child: Text('My Character', style: Theme.of(context).textTheme.titleLarge)),
@@ -157,4 +162,5 @@ class _ProfileScreenState extends State<ProfileScreen> {
     ),
   ));
 }
+
 

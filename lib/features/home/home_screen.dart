@@ -9,6 +9,7 @@ import '../../core/services/chat_service.dart';
 import '../chat/chat_screen.dart';
 import '../chat/friend_dreams_strip.dart';
 import '../chat/dream_viewer_screen.dart';
+import '../wallet/dream_wallet_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -41,7 +42,8 @@ class _HomeScreenState extends State<HomeScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            Expanded(child: Text('Dream Logs', style: Theme.of(context).textTheme.headlineMedium)),
+            Expanded(child: Text('Dream Logs', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.headlineMedium)),
+            const DreamWalletChip(),
             StreamBuilder<ChatSnapshot>(
               stream: _unread,
               builder: (context, snapshot) {

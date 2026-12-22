@@ -11,7 +11,8 @@ const apiKey = defineSecret("OPENAI_API_KEY");
 // A single supported model for both text-only generations and reference-photo edits.
 const IMAGE_MODEL = "gpt-image-2.6-flare";
 const IMAGE_QUALITY = "medium";
-const {reserveMovie} = require("./movie-policy");
+const {reservationRef, settleReservation} = require("./wallet-core");
+const stamp = () => admin.firestore.FieldValue.serverTimestamp();
 
 const {referencesFor, ReferenceError, validId, photoPath, areFriends, imageType, MAX_BYTES} = require("./character-references");
 
@@ -63,14 +64,15 @@ exports.generateDreamStory = onDocumentCreated({
     const fresh = await tx.get(ref);
     if (!fresh.exists || fresh.data().status !== "queued") return null;
     const data = fresh.data();
-    const movie = data.type === "movie";
-    if (movie && !await reserveMovie(tx, db, data.ownerUid)) {
-      tx.update(ref, {status: "failed", error: "The daily video testing limit has been reached. Please try tomorrow (UTC).",
-        completedAt: admin.firestore.FieldValue.serverTimestamp()});
+    const reserved = await tx.get(reservationRef(db, ref.id));
+    if (!reserved.exists || reserved.data().state !== "held" || reserved.data().ownerUid !== data.ownerUid ||
+        reserved.data().type !== data.type || reserved.data().amount !== data.tokenCost) {
+      // Old clients cannot bypass the token wallet even during a rules rollout.
+      tx.update(ref, {status: "failed", error: "Update Dream Logs to reserve Dream Tokens before generating.",
+        completedAt: stamp()});
       return null;
     }
-    tx.update(ref, {status: "processing", startedAt: admin.firestore.FieldValue.serverTimestamp(),
-      ...(movie ? {movieReservedAt: admin.firestore.FieldValue.serverTimestamp()} : {})});
+    tx.update(ref, {status: "processing", startedAt: stamp()});
     return data;
   });
   if (!claimed) return;
@@ -154,9 +156,10 @@ exports.generateDreamStory = onDocumentCreated({
     await db.runTransaction(async tx => {
       const fresh = await tx.get(ref);
       if (!fresh.exists || fresh.data().status !== "processing") return;
+      const settlement = movie ? {} : await settleReservation(tx, db, ref.id, owner, "completed", stamp, true);
       tx.update(ref, {status: movie ? "video_ready" : "completed",
         scenes: [{storagePath: path, caption: description.slice(0, 200)}],
-        ...(movie ? {} : {completedAt: admin.firestore.FieldValue.serverTimestamp()})});
+        ...(movie ? {} : {completedAt: stamp()}), ...settlement});
     });
   } catch (err) {
     // Firebase Logger reserves "message"; use distinct fields for diagnostics.
@@ -192,8 +195,8 @@ exports.generateDreamStory = onDocumentCreated({
     await db.runTransaction(async tx => {
       const fresh = await tx.get(ref);
       if (fresh.exists && fresh.data().status === "processing") {
-        tx.update(ref, {status: "failed", error: userError,
-          completedAt: admin.firestore.FieldValue.serverTimestamp()});
+        const settlement = await settleReservation(tx, db, ref.id, fresh.data().ownerUid, "failed", stamp, true);
+        tx.update(ref, {status: "failed", error: userError, completedAt: stamp(), ...settlement});
       }
     });
   }
@@ -206,3 +209,6 @@ Object.assign(exports, require("./chat"));
 
 // Durable Runway rendering worker. Its key is separate from image generation.
 Object.assign(exports, require("./dream-video"));
+
+// Metered generation admission and wallet reconciliation.
+Object.assign(exports, require("./wallet"));

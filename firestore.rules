@@ -77,21 +77,8 @@ service cloud.firestore {
     }
 
     match /dreams/{dreamId} {
-      allow create: if signedIn()
-        && request.resource.data.ownerUid == request.auth.uid
-        && request.resource.data.status == 'queued'
-        && request.resource.data.type in ['story', 'movie']
-        && request.resource.data.description is string
-        && request.resource.data.description.size() > 0
-        && request.resource.data.description.size() <= 10000
-        && request.resource.data.castIds is list
-        && request.resource.data.castIds.size() <= 30
-        && request.resource.data.get('referencePhotoIds', {}) is map
-        && request.resource.data.get('referencePhotoIds', {}).size() <= 30
-        && request.resource.data.keys().hasOnly([
-          'ownerUid', 'description', 'type', 'style', 'castIds', 'photoIds',
-          'referencePhotoIds', 'status', 'createdAt'
-        ]);
+      // The callable atomically reserves tokens and creates the dream.
+      allow create: if false;
       allow read: if signedIn() && (
         resource.data.ownerUid == request.auth.uid ||
         (resource.data.status == 'completed' && (
@@ -101,6 +88,7 @@ service cloud.firestore {
         ))
       );
       allow update: if signedIn() && resource.data.ownerUid == request.auth.uid
+        && resource.data.status == 'completed'
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['title', 'description'])
         && request.resource.data.get('title', '') is string
@@ -111,7 +99,8 @@ service cloud.firestore {
         && request.resource.data.get('visibility', 'private') in ['private', 'friends', 'public']
         && request.resource.data.get('sharedWith', []) is list
         && request.resource.data.get('sharedWith', []).size() <= 100;
-      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid
+        && resource.data.status in ['completed', 'failed'];
     }
 
     match /conversations/{conversationId} {
@@ -154,6 +143,18 @@ service cloud.firestore {
             (resource.data.readAt == null && request.resource.data.readAt == request.time))
         && (request.resource.data.readAt == null || request.resource.data.deliveredAt != null);
     }
+
+    match /dreamWallets/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow write: if false;
+      match /transactions/{transactionId} {
+        allow read: if signedIn() && request.auth.uid == userId;
+        allow write: if false;
+      }
+    }
+    match /dreamReservations/{id} { allow read, write: if false; }
+    match /providerCapacity/{id} { allow read, write: if false; }
+    match /storyUsage/{id} { allow read, write: if false; }
 
     // Only the Cloud Functions backend can reserve metered video attempts.
     match /movieUsage/{id} { allow read, write: if false; }

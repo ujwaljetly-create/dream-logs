@@ -84,3 +84,14 @@ test("reservation caps attempts per user and across the project, resets at UTC m
   assert.equal(await reserveMovie(tx, db, "bob", date), false);
   assert.equal(await reserveMovie(tx, db, "alice", new Date("2026-12-22T00:00:00Z")), true);
 });
+
+test("organization balance uses authenticated provider endpoint", async () => {
+  const client = createRunwayClient("secret", async (url,options) => {
+    assert.equal(url,"https://api.dev.runwayml.com/v1/organization");
+    assert.equal(options.headers.Authorization,"Bearer secret");
+    return json({creditBalance:1000,tier:{maxMonthlyCreditSpend:20000}});
+  });
+  assert.equal((await client.organization()).creditBalance,1000);
+  const invalid=createRunwayClient("secret",async()=>json({creditBalance:"bad"}));
+  await assert.rejects(invalid.organization(),/invalid_balance/);
+});

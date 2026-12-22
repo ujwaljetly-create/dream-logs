@@ -111,7 +111,15 @@ function createRunwayClient(key, fetcher = fetch) {
     return bytes;
   }
 
-  return {submit, poll, download};
+  async function organization() {
+    const result = await request("/organization", "GET");
+    if (typeof result.creditBalance !== "number" || !Number.isFinite(result.creditBalance) || result.creditBalance < 0) {
+      throw new RunwayError("invalid_balance");
+    }
+    return result;
+  }
+
+  return {submit, poll, download, organization};
 }
 
 module.exports = {createRunwayClient, RunwayError, motionPrompt, frameDataUri, MODEL, DURATION, RATIO, MAX_FRAME_BYTES, MAX_VIDEO_BYTES};
